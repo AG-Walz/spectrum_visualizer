@@ -31,6 +31,10 @@ examples/*
 !examples/peptides.txt
 example-data/
 
+# Spectrum files and search results from a local run.
+# Reason: a data directory collects raw mzML and idXML files.
+data/*
+
 # Removed standalone scripts/tools
 scripts/
 tools/
