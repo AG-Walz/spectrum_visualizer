@@ -207,57 +207,101 @@ def _load_spectra_from_mzml(
 # Streaming orchestration: reference-first dispatch, query callback streaming
 # ============================================================================
 
+# PSMs between two progress reports of the grouping step (#121)
+GROUPING_PROGRESS_INTERVAL = 10_000
+
+
 def build_mzml_to_matches_map(
     peptidoform_psms: Dict[str, PSMList],
     available_mzml_paths: Dict[str, Path],
+    progress_callback: Optional[Callable[[int, int], None]] = None,
 ) -> Dict[str, List[Tuple[PSM, str]]]:
     """Group PSMs by the mzML file they live in; return {path_key: [(psm, peptidoform), ...]}.
     path_key is an mzML's resolved, lower-cased absolute path. PSMs are bucketed by run, and each
     run is resolved to one available path — preferring psm.metadata["mzml_resolved_path"], else
     matching psm.run against the filename stem. PSMs whose run resolves to no available file (or
     carry an empty run) are dropped, with a warning logged for the dropped count.
+    progress_callback(done, total) receives the PSM count at the start, every
+    GROUPING_PROGRESS_INTERVAL PSMs and at the end.
     """
+    # Cache: Path.resolve() does one filesystem call per path component. A large run has
+    # hundreds of thousands of PSMs but only a few hundred distinct paths (#120), so each
+    # distinct string is resolved once.
+    resolved_paths: Dict[str, Path] = {}
+
+    def resolve_path(path_str: str) -> Path:
+        resolved = resolved_paths.get(path_str)
+        if resolved is None:
+            resolved = resolved_paths[path_str] = Path(path_str).resolve()
+        return resolved
+
     # Build stem index: reverse-lookup keyed on the mzML filename stem. A stem can map
     # to several files when same-basename mzMLs are selected from different folders
     # (e.g. illumina/ vs pac/), so keep every key and disambiguate by source dir below.
     stem_to_keys: Dict[str, List[str]] = {}
     for key, path in available_mzml_paths.items():
         stem_to_keys.setdefault(path.stem.lower(), []).append(key)
+    # Parent folder of each available mzML, resolved once (used for ambiguous stems only)
+    parent_dirs: Dict[str, str] = {}
+
+    def parent_dir_of(key: str) -> str:
+        if key not in parent_dirs:
+            parent_dirs[key] = str(resolve_path(str(available_mzml_paths[key])).parent).lower()
+        return parent_dirs[key]
 
     # Resolver: prefer the PSM's pre-resolved path; fall back to a stem match scoped to
     # the PSM's own source directory. Refuse to guess on an ambiguous stem (drop+warn).
-    def resolve(psm: PSM) -> Optional[str]:
-        resolved = psm.metadata.get("mzml_resolved_path", "")
+    # The result depends only on (mzml_resolved_path, run, idxml_resolved_path), so it
+    # is cached per distinct tuple and the warning is logged once per tuple.
+    resolutions: Dict[Tuple[str, str, str], Optional[str]] = {}
+
+    def resolve_uncached(resolved: str, run: str, idxml_path: str, idxml_file: str) -> Optional[str]:
         if resolved:
-            key = str(Path(resolved).resolve()).lower()
+            key = str(resolve_path(resolved)).lower()
             if key in available_mzml_paths:
                 return key
-        candidates = stem_to_keys.get((psm.run or "").lower(), [])
+        candidates = stem_to_keys.get(run.lower(), [])
         if len(candidates) == 1:
             return candidates[0]
         if len(candidates) > 1:
-            source_dir = str(Path(psm.metadata.get("idxml_resolved_path", "")).resolve().parent).lower()
-            same_dir = [k for k in candidates
-                        if str(available_mzml_paths[k].resolve().parent).lower() == source_dir]
+            source_dir = str(resolve_path(idxml_path).parent).lower()
+            same_dir = [k for k in candidates if parent_dir_of(k) == source_dir]
             if len(same_dir) == 1:
                 return same_dir[0]
             logger.warning(
                 "mzML run %r is ambiguous across %d files and none is co-located with "
                 "idXML %r; dropping its PSMs.",
-                psm.run, len(candidates), psm.metadata.get("idxml_file", ""),
+                run, len(candidates), idxml_file,
             )
         return None
+
+    def resolve(psm: PSM) -> Optional[str]:
+        metadata = psm.metadata
+        cache_key = (
+            metadata.get("mzml_resolved_path", "") or "",
+            psm.run or "",
+            metadata.get("idxml_resolved_path", "") or "",
+        )
+        if cache_key not in resolutions:
+            resolutions[cache_key] = resolve_uncached(
+                *cache_key, metadata.get("idxml_file", ""))
+        return resolutions[cache_key]
 
     # Resolve each PSM to its mzML individually. We can't resolve once per run name:
     # same-basename files from different folders (illumina/ vs pac/) share a run name
     # but live in different mzMLs, so a per-run shortcut would funnel both into one
     # file. Per-PSM resolution honours each PSM's own pre-resolved path.
     mzml_to_matches: Dict[str, List[Tuple[PSM, str]]] = {}
+    progress = progress_callback or (lambda *_: None)
+    psm_count = sum(len(psm_list) for psm_list in peptidoform_psms.values())
+    progress(0, psm_count)
     total_psms = 0
     dropped_count = 0
     for psm_list in peptidoform_psms.values():
         for psm in psm_list:
             total_psms += 1
+            if total_psms % GROUPING_PROGRESS_INTERVAL == 0:
+                progress(total_psms, psm_count)
             path_key = resolve(psm) if psm.run else None
             if path_key:
                 # Pair each PSM with its modified-sequence peptidoform — the same key
@@ -267,6 +311,7 @@ def build_mzml_to_matches_map(
                 )
             else:
                 dropped_count += 1
+    progress(total_psms, psm_count)
     if dropped_count:
         logger.warning(
             "build_mzml_to_matches_map dropped %d/%d PSMs that resolved to no available mzML file.",
@@ -391,12 +436,16 @@ def _stream_query_results(
     query_results: List[LoadResult],
     reference_spectra: Dict[str, List[PSM]],
     on_query_ready: Optional[Callable[[StreamingResult], None]],
+    on_queries_loaded: Optional[Callable[[int], None]] = None,
 ) -> None:
     """Fire on_query_ready once per loaded query spectrum, each call carrying a
     StreamingResult that pairs the query with its peptidoform's reference spectra.
-    The loaded spectra reach the caller purely through the callback; with no callback
-    the results are discarded.
+    on_queries_loaded(count) receives the number of loaded query spectra first, so a
+    progress bar can use it as its total. The loaded spectra reach the caller purely
+    through the callback; with no callback the results are discarded.
     """
+    if on_queries_loaded:
+        on_queries_loaded(sum(result.loaded_count for result in query_results))
     # Nothing to replay to: bail before touching any results
     if not on_query_ready:
         return
@@ -420,6 +469,8 @@ def load_spectra_streaming(
     error_callback: Optional[Callable[[str], None]] = None,
     workers: int = 1,
     skip_ids: Optional[set] = None,
+    on_grouping_progress: Optional[Callable[[int, int], None]] = None,
+    on_queries_loaded: Optional[Callable[[int], None]] = None,
 ) -> Dict[str, List[PSM]]:
     """Load references first, then stream each query through on_query_ready; return
     {peptidoform: [reference_spectra]}. reference_substring (case-insensitive) partitions
@@ -432,7 +483,8 @@ def load_spectra_streaming(
     mzml_path_map = {str(p.resolve()).lower(): p for p in mzml_paths}
     reference_keys, query_keys = _split_reference_and_query_keys(mzml_path_map, reference_substring)
 
-    mzml_to_matches = build_mzml_to_matches_map(peptidoform_psms, mzml_path_map)
+    mzml_to_matches = build_mzml_to_matches_map(
+        peptidoform_psms, mzml_path_map, progress_callback=on_grouping_progress)
     # Resume support: trim matches already persisted by an earlier pass
     if skip_ids:
         mzml_to_matches = _filter_already_loaded(mzml_to_matches, skip_ids)
@@ -449,7 +501,7 @@ def load_spectra_streaming(
     query_results = _execute_load_tasks(
         query_tasks, False, workers, on_file_start, on_file_complete, error_callback,
     )
-    _stream_query_results(query_results, reference_spectra, on_query_ready)
+    _stream_query_results(query_results, reference_spectra, on_query_ready, on_queries_loaded)
 
     logger.info("Query streaming complete")
     return reference_spectra

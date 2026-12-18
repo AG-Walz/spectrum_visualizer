@@ -32,6 +32,7 @@ except ImportError:
 
 from core import __version__
 from core.bug_report import build_issue_url, build_snapshot
+from core.idxml_index import DEFAULT_INDEX_DIR
 from streamlit_app.utils.job_registry import get_job, job_key_for
 
 
@@ -73,7 +74,7 @@ def get_param(params: dict, key: str, default: Any = None) -> Any:
 # The Setup picker (peptide counts) and Load & Annotate (target lookup) both read the
 # on-disk idXML index (core.idxml_index). It is shared by all workspaces and sessions,
 # so an idXML is parsed once and stays indexed across reloads until the file changes.
-IDXML_INDEX_DIR = PROJECT_ROOT / "cache" / "idxml_index"
+IDXML_INDEX_DIR = DEFAULT_INDEX_DIR  # PROJECT_ROOT / "cache" / "idxml_index"; the CLI uses it too
 
 
 # ============================================================================
@@ -119,6 +120,8 @@ _PARAM_KEYS: tuple[str, ...] = (
 # Keys outside _PARAM_KEYS that the app still reads (kept when present, never added).
 _EXTRA_PARAM_KEYS: tuple[str, ...] = (
     "export_directory", "export_resolution", "plot_unpaired_queries",
+    # idXML selection before "Use only the *filtered* idXML files", for its Restore button
+    "idxml_selection_backup",
 )
 
 def load_params(default: bool = False) -> dict[str, Any]:

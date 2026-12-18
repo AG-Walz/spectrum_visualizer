@@ -62,7 +62,18 @@ class TestBuildPsmTable:
         assert dict(frame.collect_schema()) == PSM_TABLE_SCHEMA
         df = frame.collect()
         assert len(df) == 2
-        assert set(lookup.keys()) == {"index=1|PEPTIDEK", "index=2|PEPTIDEK"}
+        # The key holds the mzML file, the spectrum ID and the peptidoform with charge (#129)
+        assert set(lookup.keys()) == {"/tmp/test.mzML|index=1|PEPTIDEK/2",
+                                      "/tmp/test.mzML|index=2|PEPTIDEK/2"}
+
+    def test_same_spectrum_id_in_two_runs_gets_two_ids(self):
+        psms = PSMList(psm_list=[
+            make_peptide_match(spectrum_id="scan=7", mzml_filename="run_a.mzML"),
+            make_peptide_match(spectrum_id="scan=7", mzml_filename="run_b.mzML"),
+        ])
+        frame, lookup = build_psm_table({"PEPTIDEK": psms})
+        assert frame.collect().height == 2
+        assert sorted(lookup.values()) == [0, 1]
 
     def test_retention_time_column_is_populated(self):
         """RT reaches the Explorer table and the exported psm.parquet (#113)."""

@@ -88,3 +88,19 @@ class TestBasenamesSharedAcrossDirs:
 
     def test_empty_when_all_unique(self):
         assert basenames_shared_across_dirs(["/a/x.idXML", "/b/y.idXML"]) == {}
+
+
+def test_gc_paused_restores_the_collector_state():
+    import gc
+    from core.helpers import gc_paused
+    assert gc.isenabled()
+    with gc_paused():
+        assert not gc.isenabled()
+    assert gc.isenabled()
+    gc.disable()
+    try:
+        with gc_paused():
+            pass
+        assert not gc.isenabled()  # stays off when it was off before
+    finally:
+        gc.enable()

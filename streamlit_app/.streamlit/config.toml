@@ -13,3 +13,8 @@ primaryColor = "#0066CC"
 
 [runner]
 fastReruns = true
+# Streamlit runs gc.collect(2) after each script run by default. The job-status fragment
+# reruns every second during a run. With a large analysis in memory (millions of Python
+# objects), each full collection holds the GIL for about a second, and the analysis job
+# thread almost stops. Python's normal automatic collection still runs.
+postScriptGC = false

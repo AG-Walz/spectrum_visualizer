@@ -2,17 +2,21 @@
 live preview of the target peptides found in the idXML files, and one "Run analysis" button.
 
 Heavy lifting lives in load_annotate_actions.py; this module handles layout and validation."""
+import time
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
 
-from streamlit_app.utils.job_registry import CANCELLED, DONE, FAILED, get_job
+from streamlit_app.utils.job_registry import CANCELLED, DONE, FAILED, cancel_job, get_job
 from streamlit_app.utils.state import (
     IDXML_INDEX_DIR, STATE_PREFIX, get_param, get_state_key, page_setup, save_params,
 )
 from streamlit_app.utils.page_state import restore_analysis_if_needed, show_stale_results_warning
 from core.defaults import DEFAULTS
+from core.duplicates import (
+    deduplicate_psms, idxml_selection_warning, is_final_result, unique_resolved_paths,
+)
 from core.helpers import format_time, parse_peptide_list
 from core.idxml_index import ensure_idxml_index, missing_from_index
 from core.peptide_lookup import summarize_lookup_results
@@ -38,12 +42,14 @@ _LOOKUP_COLUMNS = {
 
 @st.cache_data(show_spinner="Looking up peptides...", max_entries=4)
 def _lookup_preview(index_files: tuple[str, ...], peptides: tuple[str, ...],
-                    mzmls: tuple[str, ...]) -> tuple[pd.DataFrame, list[str]]:
-    """Per-peptidoform lookup summary for the preview table, plus the run names of the PSMs
-    that no selected mzML matches. Cached on its inputs; an index file name changes
-    whenever its idXML changes.
+                    mzmls: tuple[str, ...]) -> tuple[pd.DataFrame, list[str], str, list[str]]:
+    """Per-peptidoform lookup summary for the preview table, the run names of the PSMs
+    that no selected mzML matches, and the duplicate-PSM summary and warnings (#122).
+    The table counts unique PSMs, as the run does. Cached on its inputs; an index file
+    name changes whenever its idXML changes.
     """
     peptidoform_psms = lookup_from_index([Path(path) for path in index_files], list(peptides), list(mzmls))
+    peptidoform_psms, duplicate_report = deduplicate_psms(peptidoform_psms)
     unresolved_runs = sorted({
         psm.run for psm_list in peptidoform_psms.values() for psm in psm_list
         if psm.run and not psm.metadata.get("mzml_resolved_path")
@@ -53,7 +59,66 @@ def _lookup_preview(index_files: tuple[str, ...], peptides: tuple[str, ...],
     # isn't surfaced as its own column — drop it from the view.
     summary = summary.drop(columns=["id", "display_label", "sources"], errors="ignore").rename(
         columns=_LOOKUP_COLUMNS)
-    return summary, unresolved_runs
+    return summary, unresolved_runs, duplicate_report.summary(), duplicate_report.warnings()
+
+
+@st.cache_data(show_spinner=False, max_entries=4)
+def _duplicate_paths(idxmls: tuple[str, ...]) -> list[tuple[str, str]]:
+    """Selected idXML paths that point to an already selected file (resolved once per selection)."""
+    return unique_resolved_paths(idxmls)[1]
+
+
+def _render_selection_warnings(idxmls: list[str]) -> None:
+    """Warn about duplicate idXML inputs before the run (#122): symlinks to a selected file,
+    and a mix of final results ('*filtered*') with other idXML files of the same searches.
+    The filter button keeps the full selection in params.json, so a Restore button can
+    bring it back, also after a reload."""
+    duplicate_paths = _duplicate_paths(tuple(idxmls))
+    if duplicate_paths:
+        st.info(f"{len(duplicate_paths)} selected idXML path(s) point to a file that is already "
+                f"selected (for example a symlink from results/ into work/). The run reads "
+                f"each file once.", icon=":material/link:")
+    _render_restore_selection(idxmls)
+    warning = idxml_selection_warning(idxmls)
+    if not warning:
+        return
+    st.warning(warning)
+    final = [path for path in idxmls if is_final_result(path)]
+    if st.button(f"Use only the {len(final)} `*filtered*` idXML files",
+                 key=f"{STATE_PREFIX}_final_only_btn", icon=":material/filter_alt:",
+                 disabled=_job_running(),
+                 help="The other files stay listed, so you can restore them with one click."):
+        params["idxml_selection_backup"] = list(idxmls)
+        # Also in session state: without workspaces, params.json is not written
+        st.session_state[get_state_key("idxml_selection_backup")] = list(idxmls)
+        st.session_state["selected_idxmls"] = final
+        save_params(params)
+        st.rerun()
+
+
+def _render_restore_selection(idxmls: list[str]) -> None:
+    """Offer to restore the idXML selection from before the '*filtered*' filter.
+    The backup is dropped when the current selection is no longer part of it (the user
+    changed the selection on the Setup page), because a restore would then undo that change."""
+    backup_key = get_state_key("idxml_selection_backup")
+    backup = params.get("idxml_selection_backup") or st.session_state.get(backup_key) or []
+    removed = [path for path in backup if path not in set(idxmls)]
+    if not backup or not removed or not set(idxmls) <= set(backup):
+        st.session_state.pop(backup_key, None)
+        if "idxml_selection_backup" in params:
+            params.pop("idxml_selection_backup")
+            save_params(params)
+        return
+    st.info(f"Only the `*filtered*` idXML files are selected. {len(removed)} other idXML "
+            f"file(s) were removed from the selection.", icon=":material/filter_alt:")
+    if st.button(f"Restore the {len(removed)} removed idXML file(s)",
+                 key=f"{STATE_PREFIX}_restore_idxmls_btn", icon=":material/undo:",
+                 disabled=_job_running()):
+        st.session_state["selected_idxmls"] = list(backup)
+        st.session_state.pop(backup_key, None)
+        params.pop("idxml_selection_backup", None)
+        save_params(params)
+        st.rerun()
 
 
 def _render_inputs(idxmls: list[str], mzmls: list[str], peptides: list[str]) -> None:
@@ -110,14 +175,18 @@ def _render_lookup_preview(idxmls: list[str], peptides: list[str], mzmls: list[s
             show_messages(errors, "idXML warnings")
         return True
 
-    index_files = ensure_idxml_index(idxmls, IDXML_INDEX_DIR)
-    summary, unresolved_runs = _lookup_preview(
+    index_files = ensure_idxml_index(unique_resolved_paths(idxmls)[0], IDXML_INDEX_DIR)
+    summary, unresolved_runs, duplicate_summary, duplicate_warnings = _lookup_preview(
         tuple(str(path) for path in index_files), tuple(peptides), tuple(mzmls))
     if summary.empty:
         st.warning("None of the target peptides is in the selected idXML files.")
         return False
 
-    st.caption(f"{int(summary['PSMs'].sum())} PSMs across {len(summary)} peptidoform(s).")
+    st.caption(f"{int(summary['PSMs'].sum())} unique PSMs across {len(summary)} peptidoform(s).")
+    if duplicate_summary:
+        st.info(duplicate_summary, icon=":material/content_copy:")
+    for warning in duplicate_warnings:
+        st.caption(warning)
     st.dataframe(summary, width="stretch", hide_index=True)
     unresolved = int(summary["Unresolved"].sum())
     if unresolved:
@@ -152,11 +221,16 @@ def _render_job_status(was_running: bool) -> None:
         counts = f": {job.current}/{job.total} {job.units}" if job.total else ""
         st.progress(min(job.current / job.total, 1.0) if job.total else 0.0,
                     text=f"{job.phase}{counts}")
-        st.caption(f"{format_time(job.elapsed)} elapsed. The run continues if you switch pages.")
+        st.caption(f"{format_time(job.elapsed)} elapsed, last update "
+                   f"{format_time(max(0.0, time.time() - job.updated_at))} ago. "
+                   f"The run continues if you switch pages or the app restarts.")
         if job.cancel_requested:
             st.caption("Cancelling after the current step...")
+            if st.button("Stop now", key=f"{STATE_PREFIX}_kill_btn", icon=":material/cancel:",
+                         help="Stop the job process at once, also in the middle of a step."):
+                cancel_job(job)
         elif st.button("Cancel run", key=f"{STATE_PREFIX}_cancel_btn", icon=":material/stop:"):
-            job.cancel_requested = True
+            cancel_job(job)
         return
     if was_running:
         st.rerun()  # full rerun: restore_analysis_if_needed picks up the new cache
@@ -220,6 +294,7 @@ def render():
         return
 
     _render_inputs(idxmls, mzmls, peptides)
+    _render_selection_warnings(idxmls)
     can_run = _render_lookup_preview(idxmls, peptides, mzmls)
 
     st.subheader("3. Run")

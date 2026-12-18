@@ -28,6 +28,9 @@ export_resolution: 300                       # raster resolution
 figure_size: [12, 8]                  # [width, height] in inches
 plot_unpaired_queries: false          # also render queries with no reference
 max_peak_labels: 20                   # label only the N most intense peaks per panel; 0 = all
+mirror_plots: true                    # one mirror plot per query/reference pair (slow for large runs)
+summary_plots: true                   # ridgeline / box plots of the metrics (fast)
+# no_plots: true                      # short form: mirror_plots and summary_plots both false
 
 # --- 2. Sensible defaults ---
 
@@ -50,3 +53,13 @@ koina_enabled: false
 koina_model: ms2pip_timsTOF2024
 koina_collision_energy: 35
 koina_instrument_type: TIMSTOF        # QE, LUMOS, TIMSTOF, SCIEXTOF
+
+# Keep one PSM per (mzML file, spectrum, peptidoform). The PSM from a '*filtered*'
+# idXML is kept. Intermediate idXMLs of one search contain the same spectra again.
+deduplicate_psms: true
+
+# Read idXMLs through the idXML index cache of the app: each file is parsed once,
+# and later runs read only the target-peptide PSMs. Empty idxml_index_dir = the app's
+# folder (cache/idxml_index). Set use_idxml_index: false to parse every file each run.
+use_idxml_index: true
+idxml_index_dir: ""

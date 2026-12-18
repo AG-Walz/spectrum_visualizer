@@ -1,7 +1,9 @@
 """Shared text-parsing, time-formatting, input-validation, and parallel-dispatch utilities.
 """
+import gc
 import os
 from collections import Counter
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Sequence, Tuple
 from joblib import Parallel, delayed
@@ -115,3 +117,20 @@ def run_tasks(
     # loky's "A worker stopped while some jobs were given to the executor" warning.
     with Parallel(n_jobs=workers, return_as="generator_unordered") as parallel:
         yield from parallel(delayed(_carry)(task, worker) for task in tasks)
+
+
+@contextmanager
+def gc_paused():
+    """Pause Python's cyclic garbage collector for a bulk build of many objects.
+    Each automatic full collection walks every object of the process. In a web server
+    that already holds a large analysis in memory, a bulk build of 300,000 PSMs started
+    many such collections: with 1.7 million objects in memory, 26 s instead of 11 s.
+    The objects built here form no garbage cycles, so the pause frees nothing late.
+    """
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if was_enabled:
+            gc.enable()

@@ -13,8 +13,8 @@ idXML share one index; rebuilding an index after its idXML changed deletes the o
 Parse errors are stored next to the index file and reported again on every use, exactly
 as a fresh parse would report them.
 
-Called by streamlit_app.views.widgets.peptide_input (peptide counts) and
-streamlit_app.views.load_annotate.load_annotate_actions (target lookup).
+Called by streamlit_app.views.widgets.peptide_input (peptide counts),
+streamlit_app.views.load_annotate.load_annotate_actions (target lookup) and cli.main.
 """
 import hashlib
 import json
@@ -28,8 +28,12 @@ from typing import Callable, Iterable, List, Optional
 import polars as pl
 from psm_utils import PSMList
 
-from core.helpers import run_tasks
+from core.helpers import gc_paused, run_tasks
 from core.peptide_lookup import _load_idxml_worker
+
+# Shared cache folder of the app (Setup, Load & Annotate) and the CLI, so that each
+# idXML is parsed once for all of them (#124).
+DEFAULT_INDEX_DIR = Path(__file__).resolve().parents[1] / "cache" / "idxml_index"
 
 # Bump when the index layout or the PSM fields stamped by _load_idxml_worker change,
 # so stale index files are ignored and rebuilt rather than read.
@@ -189,4 +193,5 @@ def load_indexed_psms(index_files: List[Path], target_peptides: Iterable[str]) -
         .select("psm")
         .collect()
     )
-    return PSMList(psm_list=[pickle.loads(blob) for blob in hits["psm"].to_list()])
+    with gc_paused():
+        return PSMList(psm_list=[pickle.loads(blob) for blob in hits["psm"].to_list()])

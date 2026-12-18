@@ -42,8 +42,11 @@ class LoadResult:
 
 
 def psm_lookup_key(psm: PSM) -> str:
-    """Return "spectrum_id|peptidoform" — the stable per-PSM key for joining the
-    peaks/sequence/PSM DataFrames. Pairs both fields because spectrum IDs alone
-    collide across mzML files and across peptidoforms.
+    """Return "mzML|spectrum_id|peptidoform/charge", the stable per-PSM key for joining the
+    peaks/sequence/PSM DataFrames. mzML is the resolved mzML path of the PSM, or its run
+    name when it has none. Native spectrum IDs (for example "scan=2915") repeat in every
+    run, so a key without the file gave two spectra of different runs one PSM id (#129).
+    The key has the same fields as the duplicate-PSM key of core.duplicates.
     """
-    return f"{psm.spectrum_id}|{psm.peptidoform.modified_sequence}"
+    source = (psm.metadata or {}).get("mzml_resolved_path") or psm.run or ""
+    return f"{source}|{psm.spectrum_id}|{psm.peptidoform}"

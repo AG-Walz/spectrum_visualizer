@@ -25,7 +25,9 @@ from psm_utils import Peptidoform, PSM
 
 from core.comparison_metrics import (
     METRIC_KEY_TO_COLUMN_NAME,
+    SpectrumFeatures,
     compute_all_metrics,
+    compute_metrics_from_features,
     format_metrics_text,
     rt_delta,
 )
@@ -213,7 +215,7 @@ def build_psm_to_peptidoform_mapping(
     whose spectrum key has no annotated query is simply omitted from the result.
     """
     # Invert to a per-PSM-key lookup so each peptidoform PSM can find its PSM id.
-    # The key is the full psm_lookup_key ("spectrum_id|peptidoform"), not a bare spectrum id.
+    # The key is the full psm_lookup_key ("mzML|spectrum_id|peptidoform/charge").
     lookup_key_to_psm_id = {
         psm_lookup_key(query_psm): psm_id
         for psm_id, query_psm, _query_frame in annotated_queries
@@ -233,15 +235,32 @@ def build_psm_to_peptidoform_mapping(
 # Per-query orchestration
 # ============================================================================
 
+def _reference_features(peptidoform, references, features_cache):
+    """Prepared metric features of every reference of a peptidoform, built once per peptidoform.
+    features_cache maps a peptidoform to (references list, features list). The entry is
+    rebuilt when the references list is a different object (for example a Koina fallback).
+    """
+    cached = features_cache.get(peptidoform) if features_cache is not None else None
+    if cached is not None and cached[0] is references:
+        return cached[1]
+    features = [SpectrumFeatures(reference_frame) for _reference_psm, reference_frame in references]
+    if features_cache is not None:
+        features_cache[peptidoform] = (references, features)
+    return features
+
+
 def process_query_result(streaming_result, psm_lookup, annotation_kwargs,
                          reference_store, koina_enabled=False,
                          koina_model: str = DEFAULTS.koina_model,
                          koina_collision_energy: int = DEFAULTS.koina_collision_energy,
-                         koina_instrument_type: str = DEFAULTS.koina_instrument_type):
+                         koina_instrument_type: str = DEFAULTS.koina_instrument_type,
+                         features_cache: Optional[dict] = None):
     """Annotate one query spectrum, resolve its references, and score every pair.
     References come from the experimental reference_store cache, with an optional Koina AI fallback
     when no experimental reference exists. Returns (psm_id, query_psm, query_frame, comparison_rows) —
     one metrics dict per (query, reference) pair — or None when the query has no matching PSM.
+    features_cache (a dict owned by the caller) keeps the prepared metric features of each
+    peptidoform's references between calls, so each reference is prepared once.
     """
     # PSM lookup: skip spectra that have no matching PSM in the lookup results
     psm_id = psm_lookup.get(psm_lookup_key(streaming_result.query_psm))
@@ -268,8 +287,10 @@ def process_query_result(streaming_result, psm_lookup, annotation_kwargs,
     # Modification column is blank for the unmodified peptidoform
     modification = streaming_result.peptidoform if query_psm.peptidoform.is_modified else ""
     comparison_rows = []
-    for reference_psm, reference_frame in references:
-        metrics = compute_all_metrics(query_frame, reference_frame)
+    query_features = SpectrumFeatures(query_frame)
+    reference_features = _reference_features(streaming_result.peptidoform, references, features_cache)
+    for (reference_psm, _reference_frame), features in zip(references, reference_features):
+        metrics = compute_metrics_from_features(query_features, features)
         # Identity columns: per-PSM metadata + query/reference labels and RTs
         row: dict = {
             "psm_id": psm_id,
@@ -316,6 +337,8 @@ def make_query_ready_callback(
     # Mutable-cell closure idiom: a one-element list whose single slot the nested
     # closure can mutate (a plain int would be read-only from inside on_query_ready).
     loaded_count = [0]
+    # Prepared metric features of the references, kept for the whole run
+    features_cache: dict = {}
 
     def on_query_ready(streaming_result):
         """Annotate one streamed query spectrum and record it into the shared buffers.
@@ -326,6 +349,7 @@ def make_query_ready_callback(
         # Annotate the query, resolve its references, and score every pair.
         annotation_outcome = process_query_result(
             streaming_result, psm_lookup, annotation_kwargs, reference_store, **koina_kwargs,
+            features_cache=features_cache,
         )
         # Skip spectra with no matching PSM in the lookup results.
         if annotation_outcome is None:
@@ -354,11 +378,15 @@ def run_streaming_annotation(
     on_file_start: Optional[Callable] = None,
     on_file_complete: Optional[Callable] = None,
     on_error: Optional[Callable[[str], None]] = None,
+    on_grouping_progress: Optional[Callable[[int, int], None]] = None,
+    on_queries_loaded: Optional[Callable[[int], None]] = None,
 ) -> tuple[list, dict, list]:
     """Stream-load and annotate every PSM, returning the three load-stage buffers.
     Wires a per-PSM callback into load_spectra_streaming and runs the full streaming load; the
     optional on_* callbacks track progress, file lifecycle, and errors (each None falls back to a
-    no-op). Returns (annotated_queries, reference_store, comparison_rows): the
+    no-op). on_grouping_progress(done, total) reports the PSM-to-mzML grouping before the
+    first file is read; on_queries_loaded(count) gives the number of query spectra before
+    they are annotated. Returns (annotated_queries, reference_store, comparison_rows): the
     (psm_id, query_psm, query_frame) tuples, the reference cache keyed by peptidoform, and the metric dicts.
     """
     # Init buffers: shared accumulators the on_query_ready callback writes into;
@@ -391,6 +419,8 @@ def run_streaming_annotation(
         on_file_complete=on_file_complete or noop,
         error_callback=on_error or noop,
         workers=workers,
+        on_grouping_progress=on_grouping_progress,
+        on_queries_loaded=on_queries_loaded,
     )
 
     return annotated_queries, reference_store, comparison_rows
@@ -442,6 +472,7 @@ def build_plot_tasks(annotated_queries, reference_store, peptidoform_psms,
         annotated_queries, reference_store, psm_id_to_peptidoform)
 
     # Build tasks: iterate PSMs in stable order, mirror when refs exist else single
+    features_cache: dict = {}
     tasks: list[ComparisonTask] = []
     task_id = 0
     for psm_id, query_psm, query_frame in sorted(annotated_queries, key=lambda x: x[0]):
@@ -455,10 +486,14 @@ def build_plot_tasks(annotated_queries, reference_store, peptidoform_psms,
         query_src = source_label(query_psm)
 
         if references:
-            # Mirror tasks: one per reference, with metrics + HTML output
-            for reference_psm, reference_frame in references:
+            # Mirror tasks: one per reference, with metrics + HTML output. Each spectrum's
+            # metric features are prepared once (references once per peptidoform).
+            query_features = SpectrumFeatures(query_frame)
+            reference_features = _reference_features(peptidoform, references, features_cache)
+            for (reference_psm, reference_frame), features in zip(references, reference_features):
                 task_id += 1
-                metrics_text = format_metrics_text(compute_all_metrics(query_frame, reference_frame))
+                metrics_text = format_metrics_text(
+                    compute_metrics_from_features(query_features, features))
                 query_label, reference_label = format_spectrum_labels(query_psm, reference_psm)
                 # Include both spectrum ids so every (query PSM, reference PSM) pair gets its
                 # own file. source_label is only the run name, so multiple PSMs of one peptide
