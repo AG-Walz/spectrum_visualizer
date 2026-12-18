@@ -28,7 +28,7 @@ from typing import Callable, Iterable, List, Optional
 import polars as pl
 from psm_utils import PSMList
 
-from core.helpers import run_tasks
+from core.helpers import gc_paused, run_tasks
 from core.peptide_lookup import _load_idxml_worker
 
 # Shared cache folder of the app (Setup, Load & Annotate) and the CLI, so that each
@@ -193,4 +193,5 @@ def load_indexed_psms(index_files: List[Path], target_peptides: Iterable[str]) -
         .select("psm")
         .collect()
     )
-    return PSMList(psm_list=[pickle.loads(blob) for blob in hits["psm"].to_list()])
+    with gc_paused():
+        return PSMList(psm_list=[pickle.loads(blob) for blob in hits["psm"].to_list()])
