@@ -13,6 +13,9 @@ from streamlit_app.utils.state import (
 )
 from streamlit_app.utils.page_state import restore_analysis_if_needed, show_stale_results_warning
 from core.defaults import DEFAULTS
+from core.duplicates import (
+    deduplicate_psms, idxml_selection_warning, is_final_result, unique_resolved_paths,
+)
 from core.helpers import format_time, parse_peptide_list
 from core.idxml_index import ensure_idxml_index, missing_from_index
 from core.peptide_lookup import summarize_lookup_results
@@ -38,12 +41,14 @@ _LOOKUP_COLUMNS = {
 
 @st.cache_data(show_spinner="Looking up peptides...", max_entries=4)
 def _lookup_preview(index_files: tuple[str, ...], peptides: tuple[str, ...],
-                    mzmls: tuple[str, ...]) -> tuple[pd.DataFrame, list[str]]:
-    """Per-peptidoform lookup summary for the preview table, plus the run names of the PSMs
-    that no selected mzML matches. Cached on its inputs; an index file name changes
-    whenever its idXML changes.
+                    mzmls: tuple[str, ...]) -> tuple[pd.DataFrame, list[str], str, list[str]]:
+    """Per-peptidoform lookup summary for the preview table, the run names of the PSMs
+    that no selected mzML matches, and the duplicate-PSM summary and warnings (#122).
+    The table counts unique PSMs, as the run does. Cached on its inputs; an index file
+    name changes whenever its idXML changes.
     """
     peptidoform_psms = lookup_from_index([Path(path) for path in index_files], list(peptides), list(mzmls))
+    peptidoform_psms, duplicate_report = deduplicate_psms(peptidoform_psms)
     unresolved_runs = sorted({
         psm.run for psm_list in peptidoform_psms.values() for psm in psm_list
         if psm.run and not psm.metadata.get("mzml_resolved_path")
@@ -53,7 +58,34 @@ def _lookup_preview(index_files: tuple[str, ...], peptides: tuple[str, ...],
     # isn't surfaced as its own column — drop it from the view.
     summary = summary.drop(columns=["id", "display_label", "sources"], errors="ignore").rename(
         columns=_LOOKUP_COLUMNS)
-    return summary, unresolved_runs
+    return summary, unresolved_runs, duplicate_report.summary(), duplicate_report.warnings()
+
+
+@st.cache_data(show_spinner=False, max_entries=4)
+def _duplicate_paths(idxmls: tuple[str, ...]) -> list[tuple[str, str]]:
+    """Selected idXML paths that point to an already selected file (resolved once per selection)."""
+    return unique_resolved_paths(idxmls)[1]
+
+
+def _render_selection_warnings(idxmls: list[str]) -> None:
+    """Warn about duplicate idXML inputs before the run (#122): symlinks to a selected file,
+    and a mix of final results ('*filtered*') with other idXML files of the same searches."""
+    duplicate_paths = _duplicate_paths(tuple(idxmls))
+    if duplicate_paths:
+        st.info(f"{len(duplicate_paths)} selected idXML path(s) point to a file that is already "
+                f"selected (for example a symlink from results/ into work/). The run reads "
+                f"each file once.", icon=":material/link:")
+    warning = idxml_selection_warning(idxmls)
+    if not warning:
+        return
+    st.warning(warning)
+    final = [path for path in idxmls if is_final_result(path)]
+    if st.button(f"Use only the {len(final)} '*filtered*' idXML files",
+                 key=f"{STATE_PREFIX}_final_only_btn", icon=":material/filter_alt:",
+                 disabled=_job_running()):
+        st.session_state["selected_idxmls"] = final
+        save_params(params)
+        st.rerun()
 
 
 def _render_inputs(idxmls: list[str], mzmls: list[str], peptides: list[str]) -> None:
@@ -110,14 +142,18 @@ def _render_lookup_preview(idxmls: list[str], peptides: list[str], mzmls: list[s
             show_messages(errors, "idXML warnings")
         return True
 
-    index_files = ensure_idxml_index(idxmls, IDXML_INDEX_DIR)
-    summary, unresolved_runs = _lookup_preview(
+    index_files = ensure_idxml_index(unique_resolved_paths(idxmls)[0], IDXML_INDEX_DIR)
+    summary, unresolved_runs, duplicate_summary, duplicate_warnings = _lookup_preview(
         tuple(str(path) for path in index_files), tuple(peptides), tuple(mzmls))
     if summary.empty:
         st.warning("None of the target peptides is in the selected idXML files.")
         return False
 
-    st.caption(f"{int(summary['PSMs'].sum())} PSMs across {len(summary)} peptidoform(s).")
+    st.caption(f"{int(summary['PSMs'].sum())} unique PSMs across {len(summary)} peptidoform(s).")
+    if duplicate_summary:
+        st.info(duplicate_summary, icon=":material/content_copy:")
+    for warning in duplicate_warnings:
+        st.caption(warning)
     st.dataframe(summary, width="stretch", hide_index=True)
     unresolved = int(summary["Unresolved"].sum())
     if unresolved:
@@ -220,6 +256,7 @@ def render():
         return
 
     _render_inputs(idxmls, mzmls, peptides)
+    _render_selection_warnings(idxmls)
     can_run = _render_lookup_preview(idxmls, peptides, mzmls)
 
     st.subheader("3. Run")

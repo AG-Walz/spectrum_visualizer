@@ -28,6 +28,7 @@ from core.pipeline import (  # noqa: E402
     build_annotation_kwargs, build_comparison_frame, build_koina_kwargs,
     run_streaming_annotation,
 )
+from core.duplicates import deduplicate_psms, idxml_selection_warning  # noqa: E402
 from core.peptide_lookup import load_idxmls, lookup_peptides  # noqa: E402
 
 logger = logging.getLogger("core.cli")
@@ -37,6 +38,8 @@ _CLI_EXTRAS: dict = {
     "idxml_files": [], "mzml_files": [],
     "peptide_source": "", "peptides": [],
     "reference_substring": "", "no_plots": False,
+    # Keep one PSM per (mzML file, spectrum, peptidoform); prefer the '*filtered*' idXML (#122)
+    "deduplicate_psms": True,
 }
 
 
@@ -124,6 +127,16 @@ def _run_lookup(config) -> tuple:
     # Log any lookup errors but keep going
     for error in errors:
         logger.warning(error)
+    # Remove duplicate PSMs: the same spectrum in several idXML files of one search (#122)
+    selection_warning = idxml_selection_warning(config.idxml_files)
+    if selection_warning:
+        logger.warning(selection_warning)
+    if config.deduplicate_psms:
+        grouped_psms, duplicate_report = deduplicate_psms(grouped_psms)
+        if duplicate_report.summary():
+            logger.info(duplicate_report.summary())
+        for warning in duplicate_report.warnings():
+            logger.warning(warning)
     # Count total PSMs across all grouped PSMs for progress tracking in the next step
     total_psms = sum(len(psm_list) for psm_list in grouped_psms.values())
     logger.info(f"Found {total_psms} PSMs across {len(grouped_psms)} peptidoforms")

@@ -28,6 +28,7 @@ from core.pipeline import (
     build_koina_kwargs,
     run_streaming_annotation,
 )
+from core.duplicates import deduplicate_psms, unique_resolved_paths
 from core.idxml_index import ensure_idxml_index, load_indexed_psms, missing_from_index
 from core.peptide_lookup import find_mzml_files, lookup_peptides
 
@@ -147,11 +148,13 @@ def _run_analysis_job(job: AnalysisJob, inputs: AnalysisInputs) -> str:
     Reports progress through job.progress (which also raises JobCancelled on cancel) and
     returns the one-line summary. Raises JobFailed when there is nothing to store.
     """
-    # Step 1: index the idXMLs not indexed yet, then look up the target peptides
-    missing = missing_from_index(inputs.idxmls, IDXML_INDEX_DIR)
+    # Step 1: index the idXMLs not indexed yet, then look up the target peptides. A path
+    # that points to an already selected file (symlink) is read only once (#122).
+    idxmls, duplicate_paths = unique_resolved_paths(inputs.idxmls)
+    missing = missing_from_index(idxmls, IDXML_INDEX_DIR)
     job.progress("Indexing idXML files", 0, len(missing), "files")
     index_files = ensure_idxml_index(
-        inputs.idxmls, IDXML_INDEX_DIR, workers=max(1, min(inputs.workers, len(missing) or 1)),
+        idxmls, IDXML_INDEX_DIR, workers=max(1, min(inputs.workers, len(missing) or 1)),
         progress_callback=lambda done, total, _message: job.progress(
             "Indexing idXML files", done, total, "files"),
         error_callback=job.warn,
@@ -161,6 +164,16 @@ def _run_analysis_job(job: AnalysisJob, inputs: AnalysisInputs) -> str:
     if not peptidoform_psms:
         raise JobFailed("None of the target peptides is in the selected idXML files. "
                         "The previous results (if any) are unchanged.")
+
+    # Keep one PSM per (mzML file, spectrum, peptidoform): the same spectrum is often in
+    # several idXML files of one search. Its comparison values are the same for each copy.
+    job.progress("Removing duplicate PSMs")
+    peptidoform_psms, duplicate_report = deduplicate_psms(peptidoform_psms, duplicate_paths)
+    if duplicate_report.summary():
+        logger.info(duplicate_report.summary())
+    for warning in duplicate_report.warnings():
+        logger.warning(warning)
+        job.warn(warning)
 
     # Step 2: deep-copy peptidoforms (workers mutate metadata) and build the PSM table
     peptidoform_psms_copy = copy.deepcopy(peptidoform_psms)
@@ -219,5 +232,6 @@ def _run_analysis_job(job: AnalysisJob, inputs: AnalysisInputs) -> str:
         "reference_store": reference_store,
         "peptidoform_psms": peptidoform_psms,
     }, inputs.settings)
-    return (f"Loaded {len(annotated_queries)} spectra and {len(comparison_rows)} "
-            f"comparisons in {format_time(job.elapsed)}.")
+    summary = (f"Loaded {len(annotated_queries)} spectra and {len(comparison_rows)} "
+               f"comparisons in {format_time(job.elapsed)}.")
+    return f"{summary} {duplicate_report.summary()}".strip()
