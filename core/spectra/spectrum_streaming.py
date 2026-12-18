@@ -217,36 +217,68 @@ def build_mzml_to_matches_map(
     matching psm.run against the filename stem. PSMs whose run resolves to no available file (or
     carry an empty run) are dropped, with a warning logged for the dropped count.
     """
+    # Cache: Path.resolve() does one filesystem call per path component. A large run has
+    # hundreds of thousands of PSMs but only a few hundred distinct paths (#120), so each
+    # distinct string is resolved once.
+    resolved_paths: Dict[str, Path] = {}
+
+    def resolve_path(path_str: str) -> Path:
+        resolved = resolved_paths.get(path_str)
+        if resolved is None:
+            resolved = resolved_paths[path_str] = Path(path_str).resolve()
+        return resolved
+
     # Build stem index: reverse-lookup keyed on the mzML filename stem. A stem can map
     # to several files when same-basename mzMLs are selected from different folders
     # (e.g. illumina/ vs pac/), so keep every key and disambiguate by source dir below.
     stem_to_keys: Dict[str, List[str]] = {}
     for key, path in available_mzml_paths.items():
         stem_to_keys.setdefault(path.stem.lower(), []).append(key)
+    # Parent folder of each available mzML, resolved once (used for ambiguous stems only)
+    parent_dirs: Dict[str, str] = {}
+
+    def parent_dir_of(key: str) -> str:
+        if key not in parent_dirs:
+            parent_dirs[key] = str(resolve_path(str(available_mzml_paths[key])).parent).lower()
+        return parent_dirs[key]
 
     # Resolver: prefer the PSM's pre-resolved path; fall back to a stem match scoped to
     # the PSM's own source directory. Refuse to guess on an ambiguous stem (drop+warn).
-    def resolve(psm: PSM) -> Optional[str]:
-        resolved = psm.metadata.get("mzml_resolved_path", "")
+    # The result depends only on (mzml_resolved_path, run, idxml_resolved_path), so it
+    # is cached per distinct tuple and the warning is logged once per tuple.
+    resolutions: Dict[Tuple[str, str, str], Optional[str]] = {}
+
+    def resolve_uncached(resolved: str, run: str, idxml_path: str, idxml_file: str) -> Optional[str]:
         if resolved:
-            key = str(Path(resolved).resolve()).lower()
+            key = str(resolve_path(resolved)).lower()
             if key in available_mzml_paths:
                 return key
-        candidates = stem_to_keys.get((psm.run or "").lower(), [])
+        candidates = stem_to_keys.get(run.lower(), [])
         if len(candidates) == 1:
             return candidates[0]
         if len(candidates) > 1:
-            source_dir = str(Path(psm.metadata.get("idxml_resolved_path", "")).resolve().parent).lower()
-            same_dir = [k for k in candidates
-                        if str(available_mzml_paths[k].resolve().parent).lower() == source_dir]
+            source_dir = str(resolve_path(idxml_path).parent).lower()
+            same_dir = [k for k in candidates if parent_dir_of(k) == source_dir]
             if len(same_dir) == 1:
                 return same_dir[0]
             logger.warning(
                 "mzML run %r is ambiguous across %d files and none is co-located with "
                 "idXML %r; dropping its PSMs.",
-                psm.run, len(candidates), psm.metadata.get("idxml_file", ""),
+                run, len(candidates), idxml_file,
             )
         return None
+
+    def resolve(psm: PSM) -> Optional[str]:
+        metadata = psm.metadata
+        cache_key = (
+            metadata.get("mzml_resolved_path", "") or "",
+            psm.run or "",
+            metadata.get("idxml_resolved_path", "") or "",
+        )
+        if cache_key not in resolutions:
+            resolutions[cache_key] = resolve_uncached(
+                *cache_key, metadata.get("idxml_file", ""))
+        return resolutions[cache_key]
 
     # Resolve each PSM to its mzML individually. We can't resolve once per run name:
     # same-basename files from different folders (illumina/ vs pac/) share a run name

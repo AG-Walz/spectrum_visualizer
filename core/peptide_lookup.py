@@ -264,11 +264,17 @@ def lookup_peptides(
     # idXML. This keeps same-basename files from different folders (illumina/ vs pac/)
     # pointing at their own spectra instead of one silently shadowing the other.
     mzml_by_dir, mzml_by_stem = _index_mzml_paths(mzml_paths or [])
+    # The resolution depends only on (run, idXML path). Cache it, so that a run with many
+    # PSMs is resolved (and an ambiguous run is reported) once, not once per PSM.
+    resolutions: Dict[Tuple[str, str], str] = {}
     peptidoform_psms: Dict[str, PSMList] = {}
     for psm in hits:
         # Annotate with mzML path if possible (match by run name, case-insensitive)
         if psm.run:
-            resolved = _resolve_mzml_path(psm, mzml_by_dir, mzml_by_stem)
+            cache_key = (psm.run, psm.metadata.get("idxml_resolved_path", ""))
+            if cache_key not in resolutions:
+                resolutions[cache_key] = _resolve_mzml_path(psm, mzml_by_dir, mzml_by_stem)
+            resolved = resolutions[cache_key]
             if resolved:
                 psm.metadata["mzml_resolved_path"] = resolved
                 psm.provenance_data = {**(psm.provenance_data or {}), "mzml_resolved_path": resolved}
