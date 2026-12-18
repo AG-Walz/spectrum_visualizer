@@ -101,3 +101,18 @@ def test_analysis_runs_as_a_separate_process(tmp_path):
     assert "6 comparisons" in state.summary
     assert any("intermediate files" in warning for warning in state.warnings)
     assert (workspace / ANALYSIS_CACHE_DIR / "meta.json").exists()
+
+
+def test_same_native_id_in_two_runs_gets_two_psm_ids(tmp_path, monkeypatch):
+    # #129: query.mzML and query2.mzML both hold scan=1 and scan=2 of PEPTIDEK/2
+    dataset = build_dataset(tmp_path / "data", second_query_run=True)
+    stored = {}
+    monkeypatch.setattr(actions, "write_analysis_cache",
+                        lambda workspace, values, settings: stored.update(values))
+    summary = actions.run_analysis(RecordingReporter(), _inputs(tmp_path, dataset))
+    assert "Loaded 4 spectra and 12 comparisons" in summary
+    assert len(stored["annotated_queries"]) == 4
+    comparison = stored["comparison_frame"]
+    assert comparison.groupby("psm_id")["Query"].nunique().max() == 1
+    assert comparison["psm_id"].nunique() == 4
+    assert len(stored["psm_lookup"]) == stored["psm_frame"].collect().height == 7

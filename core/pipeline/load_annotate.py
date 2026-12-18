@@ -215,7 +215,7 @@ def build_psm_to_peptidoform_mapping(
     whose spectrum key has no annotated query is simply omitted from the result.
     """
     # Invert to a per-PSM-key lookup so each peptidoform PSM can find its PSM id.
-    # The key is the full psm_lookup_key ("spectrum_id|peptidoform"), not a bare spectrum id.
+    # The key is the full psm_lookup_key ("mzML|spectrum_id|peptidoform/charge").
     lookup_key_to_psm_id = {
         psm_lookup_key(query_psm): psm_id
         for psm_id, query_psm, _query_frame in annotated_queries

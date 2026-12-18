@@ -76,8 +76,11 @@ def write_idxml(path: Path, mzml_name: str, scans: list[int]) -> None:
     oms.IdXMLFile().store(str(path), [protein], peptides)
 
 
-def build_dataset(root: Path) -> dict:
-    """Write the dataset under root; return {"idxmls": [...], "mzmls": [...]} as selected by a user."""
+def build_dataset(root: Path, second_query_run: bool = False) -> dict:
+    """Write the dataset under root; return {"idxmls": [...], "mzmls": [...]} as selected by a user.
+    second_query_run adds mzml/query2.mzML with the same native IDs (scan=1..2) and
+    peptidoform as query.mzML, and its final idXML: 2 more queries, 6 more comparisons (#129).
+    """
     for folder in ("mzml", "search", "results"):
         (root / folder).mkdir(parents=True, exist_ok=True)
     write_mzml(root / "mzml" / "syn_ref.mzML", 3, seed=1)
@@ -88,10 +91,16 @@ def build_dataset(root: Path) -> dict:
     link = root / "results" / "query_pout_filtered.idXML"
     if not link.exists():
         link.symlink_to(root / "search" / "query_pout_filtered.idXML")
-    return {
+    dataset = {
         "idxmls": [str(root / "search" / "query_comet.idXML"),
                    str(root / "search" / "query_pout_filtered.idXML"),
                    str(root / "search" / "syn_ref_pout_filtered.idXML"),
                    str(link)],
         "mzmls": [str(root / "mzml" / "syn_ref.mzML"), str(root / "mzml" / "query.mzML")],
     }
+    if second_query_run:
+        write_mzml(root / "mzml" / "query2.mzML", 2, seed=3)
+        write_idxml(root / "search" / "query2_pout_filtered.idXML", "query2.mzML", [1, 2])
+        dataset["idxmls"].append(str(root / "search" / "query2_pout_filtered.idXML"))
+        dataset["mzmls"].append(str(root / "mzml" / "query2.mzML"))
+    return dataset

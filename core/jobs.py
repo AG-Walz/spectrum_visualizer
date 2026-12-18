@@ -205,7 +205,11 @@ def start_job(workspace, target: str, inputs: Any, kind: str = "analysis") -> Op
         current = read_job(workspace, kind)
         if current is not None and current.is_running:
             return None
-        job_id = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
+        # Sortable by start time (nanoseconds), so read_job finds the newest job even
+        # when two jobs start within one second
+        now_ns = time.time_ns()
+        job_id = (f"{time.strftime('%Y%m%d-%H%M%S', time.localtime(now_ns / 1e9))}"
+                  f"-{now_ns % 1_000_000_000:09d}-{uuid.uuid4().hex[:6]}")
         job_dir = _jobs_root(workspace) / f"{kind}-{job_id}"
         job_dir.mkdir(parents=True)
         with open(job_dir / "inputs.pkl", "wb") as handle:

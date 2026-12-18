@@ -1,6 +1,6 @@
 """Polars LazyFrames feeding openms_insight Table/LinePlot/SequenceView/Heatmap.
 - `build_psm_table` flattens peptidoform_psms into the per-PSM table
-  that drives the openms_insight Table selector. It returns a "spectrum_id|peptidoform" 
+  that drives the openms_insight Table selector. It returns a "mzML|spectrum_id|peptidoform/charge" 
   psm_id lookup to attach peaks, sequence and heatmap rows back to the integer PSM id.
 - `build_peaks_dataframe`, `build_sequence_dataframe`, `build_heatmap_dataframe`
   turn the annotated-spectra tuples produced upstream into the per-peak /
@@ -81,7 +81,7 @@ def build_psm_table(
     Every PSM becomes one row that carries both its own PSM-level fields and the
     peptidoform-level fields shared by its siblings, matching PSM_TABLE_SCHEMA. Returns
     (lazyframe, psm_lookup), where psm_lookup maps each psm_lookup_key()
-    ("spectrum_id|peptidoform") to its integer id, so loaded spectra resolve back to their row.
+    ("mzML|spectrum_id|peptidoform/charge") to its integer id, so loaded spectra resolve back to their row.
     """
     rows: list[dict] = []
     psm_lookup: dict[str, int] = {}
