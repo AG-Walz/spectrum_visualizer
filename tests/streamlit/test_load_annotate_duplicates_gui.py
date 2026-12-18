@@ -44,3 +44,21 @@ def test_page_reports_duplicates_and_offers_final_results_only(tmp_path, monkeyp
     kept = at.session_state["selected_idxmls"]
     assert all("filtered" in Path(path).name for path in kept)
     assert len(kept) == 3
+    # The full selection is kept in params.json, so the restore also works after a reload
+    saved = json.loads((workspace / "params.json").read_text())
+    assert saved["idxml_selection_backup"] == dataset["idxmls"]
+
+    # A new session (page reload) still offers the restore
+    reloaded = AppTest.from_file(str(PAGE), default_timeout=60)
+    reloaded.session_state.settings = at.session_state.settings
+    reloaded.query_params["workspace"] = "dup"
+    reloaded.run()
+    assert not reloaded.exception
+    assert [b for b in reloaded.button if b.label.startswith("Restore the 1 removed")]
+
+    restore = next(b for b in at.button if b.label.startswith("Restore the 1 removed"))
+    restore.click().run()
+    assert not at.exception
+    assert at.session_state["selected_idxmls"] == dataset["idxmls"]
+    assert "idxml_selection_backup" not in json.loads((workspace / "params.json").read_text())
+    assert not [b for b in at.button if b.label.startswith("Restore")]

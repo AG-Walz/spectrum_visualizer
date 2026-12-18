@@ -120,6 +120,8 @@ _PARAM_KEYS: tuple[str, ...] = (
 # Keys outside _PARAM_KEYS that the app still reads (kept when present, never added).
 _EXTRA_PARAM_KEYS: tuple[str, ...] = (
     "export_directory", "export_resolution", "plot_unpaired_queries",
+    # idXML selection before "Use only the *filtered* idXML files", for its Restore button
+    "idxml_selection_backup",
 )
 
 def load_params(default: bool = False) -> dict[str, Any]:

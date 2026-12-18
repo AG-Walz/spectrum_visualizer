@@ -70,12 +70,15 @@ def _duplicate_paths(idxmls: tuple[str, ...]) -> list[tuple[str, str]]:
 
 def _render_selection_warnings(idxmls: list[str]) -> None:
     """Warn about duplicate idXML inputs before the run (#122): symlinks to a selected file,
-    and a mix of final results ('*filtered*') with other idXML files of the same searches."""
+    and a mix of final results ('*filtered*') with other idXML files of the same searches.
+    The filter button keeps the full selection in params.json, so a Restore button can
+    bring it back, also after a reload."""
     duplicate_paths = _duplicate_paths(tuple(idxmls))
     if duplicate_paths:
         st.info(f"{len(duplicate_paths)} selected idXML path(s) point to a file that is already "
                 f"selected (for example a symlink from results/ into work/). The run reads "
                 f"each file once.", icon=":material/link:")
+    _render_restore_selection(idxmls)
     warning = idxml_selection_warning(idxmls)
     if not warning:
         return
@@ -83,8 +86,37 @@ def _render_selection_warnings(idxmls: list[str]) -> None:
     final = [path for path in idxmls if is_final_result(path)]
     if st.button(f"Use only the {len(final)} `*filtered*` idXML files",
                  key=f"{STATE_PREFIX}_final_only_btn", icon=":material/filter_alt:",
-                 disabled=_job_running()):
+                 disabled=_job_running(),
+                 help="The other files stay listed, so you can restore them with one click."):
+        params["idxml_selection_backup"] = list(idxmls)
+        # Also in session state: without workspaces, params.json is not written
+        st.session_state[get_state_key("idxml_selection_backup")] = list(idxmls)
         st.session_state["selected_idxmls"] = final
+        save_params(params)
+        st.rerun()
+
+
+def _render_restore_selection(idxmls: list[str]) -> None:
+    """Offer to restore the idXML selection from before the '*filtered*' filter.
+    The backup is dropped when the current selection is no longer part of it (the user
+    changed the selection on the Setup page), because a restore would then undo that change."""
+    backup_key = get_state_key("idxml_selection_backup")
+    backup = params.get("idxml_selection_backup") or st.session_state.get(backup_key) or []
+    removed = [path for path in backup if path not in set(idxmls)]
+    if not backup or not removed or not set(idxmls) <= set(backup):
+        st.session_state.pop(backup_key, None)
+        if "idxml_selection_backup" in params:
+            params.pop("idxml_selection_backup")
+            save_params(params)
+        return
+    st.info(f"Only the `*filtered*` idXML files are selected. {len(removed)} other idXML "
+            f"file(s) were removed from the selection.", icon=":material/filter_alt:")
+    if st.button(f"Restore the {len(removed)} removed idXML file(s)",
+                 key=f"{STATE_PREFIX}_restore_idxmls_btn", icon=":material/undo:",
+                 disabled=_job_running()):
+        st.session_state["selected_idxmls"] = list(backup)
+        st.session_state.pop(backup_key, None)
+        params.pop("idxml_selection_backup", None)
         save_params(params)
         st.rerun()
 
