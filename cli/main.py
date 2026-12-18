@@ -29,6 +29,9 @@ from core.pipeline import (  # noqa: E402
     run_streaming_annotation,
 )
 from core.duplicates import deduplicate_psms, idxml_selection_warning  # noqa: E402
+from core.idxml_index import (  # noqa: E402
+    DEFAULT_INDEX_DIR, ensure_idxml_index, load_indexed_psms,
+)
 from core.peptide_lookup import load_idxmls, lookup_peptides  # noqa: E402
 
 logger = logging.getLogger("core.cli")
@@ -37,9 +40,15 @@ logger = logging.getLogger("core.cli")
 _CLI_EXTRAS: dict = {
     "idxml_files": [], "mzml_files": [],
     "peptide_source": "", "peptides": [],
-    "reference_substring": "", "no_plots": False,
+    "reference_substring": "",
+    # Plots (#124): mirror plots (one per query/reference pair) and summary plots.
+    # no_plots: true is a short form that turns both off.
+    "mirror_plots": True, "summary_plots": True, "no_plots": False,
     # Keep one PSM per (mzML file, spectrum, peptidoform); prefer the '*filtered*' idXML (#122)
     "deduplicate_psms": True,
+    # Read the idXML files through the idXML index cache that the app uses (#124).
+    # An empty idxml_index_dir means the app's folder, cache/idxml_index.
+    "use_idxml_index": True, "idxml_index_dir": "",
 }
 
 
@@ -101,6 +110,12 @@ def _load_config(path: str) -> SimpleNamespace:
     config.peptides = _resolve_peptide_source(config.peptide_source)
     if not config.peptides:
         sys.exit("Error: peptide list is empty.")
+
+    # no_plots is the short form for both plot switches
+    if config.no_plots:
+        config.mirror_plots = config.summary_plots = False
+    config.mirror_plots = bool(config.mirror_plots)
+    config.summary_plots = bool(config.summary_plots)
     return config
 
 
@@ -110,17 +125,38 @@ def _run_lookup(config) -> tuple:
     producing grouped_psms (PSMList per peptidoform). Returns (grouped_psms, total_psms).
     """
     logger.info("Step 1: Looking up peptides in idXML files")
-    # Progress bar
-    bar = tqdm(total=len(config.idxml_files), desc="Loading", unit="file")
     errors: list = []
-    # Parse every idXML once, then filter/group target peptides from memory (no re-read)
-    psm_list = load_idxmls(
-        idxml_paths=config.idxml_files,
-        progress_callback=lambda current, total, message: bar.update(current - bar.n),
-        error_callback=errors.append,
-        workers=min(config.workers, len(config.idxml_files)),
-    )
-    bar.close()
+    workers = max(1, min(config.workers, len(config.idxml_files)))
+    if config.use_idxml_index:
+        # Index cache shared with the app: only idXMLs that are new or changed are parsed,
+        # and only the target-peptide PSMs are read back (#124).
+        index_dir = Path(config.idxml_index_dir) if config.idxml_index_dir else DEFAULT_INDEX_DIR
+        bar = None
+
+        def on_index_progress(done: int, total: int, _message: str) -> None:
+            nonlocal bar
+            if bar is None:
+                logger.info(f"Indexing {total} new or changed idXML file(s) in {index_dir}")
+                bar = tqdm(total=total, desc="Indexing", unit="file")
+            bar.update(done - bar.n)
+
+        index_files = ensure_idxml_index(
+            config.idxml_files, index_dir, workers=workers,
+            progress_callback=on_index_progress, error_callback=errors.append,
+        )
+        if bar is not None:
+            bar.close()
+        psm_list = load_indexed_psms(index_files, config.peptides)
+    else:
+        # Parse every idXML once, then filter/group target peptides from memory (no re-read)
+        bar = tqdm(total=len(config.idxml_files), desc="Loading", unit="file")
+        psm_list = load_idxmls(
+            idxml_paths=config.idxml_files,
+            progress_callback=lambda current, total, message: bar.update(current - bar.n),
+            error_callback=errors.append,
+            workers=workers,
+        )
+        bar.close()
     grouped_psms = lookup_peptides(
         psm_list, target_peptides=config.peptides, mzml_paths=config.mzml_files,
     )
@@ -185,8 +221,8 @@ def _run_load(config, grouped_psms, psm_lookup, total_psms) -> tuple:
 
 def _run_export(config, annotated_queries, reference_store, grouped_psms,
                 comparison_rows, psm_frame):
-    """Calls core.export.run_export to write parquet/CSV tables and 
-    (unless --no-plots is selected) mirror & summary plots.
+    """Calls core.export.run_export to write parquet/CSV tables and the mirror and
+    summary plots that config.mirror_plots and config.summary_plots select.
     """
     logger.info("Step 3: Exporting results")
     # Progress bar 
@@ -213,9 +249,10 @@ def _run_export(config, annotated_queries, reference_store, grouped_psms,
         # Export selection: which tables and plots to write based on config
         selection=ExportSelection(
             parquet=True, csv=True,
-            mirror_plots=not config.no_plots,
-            summary_plots=not config.no_plots,
-            html="html" in config.export_formats,
+            mirror_plots=config.mirror_plots,
+            summary_plots=config.summary_plots,
+            # HTML files are mirror plots too, so mirror_plots: false also skips them
+            html=config.mirror_plots and "html" in config.export_formats,
         ),
         # Plot settings: mostly from config (or DEFAULTS)
         plot_settings=PlotSettings(
