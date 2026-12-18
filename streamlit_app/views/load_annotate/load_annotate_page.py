@@ -8,7 +8,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from streamlit_app.utils.job_registry import CANCELLED, DONE, FAILED, get_job
+from streamlit_app.utils.job_registry import CANCELLED, DONE, FAILED, cancel_job, get_job
 from streamlit_app.utils.state import (
     IDXML_INDEX_DIR, STATE_PREFIX, get_param, get_state_key, page_setup, save_params,
 )
@@ -191,11 +191,14 @@ def _render_job_status(was_running: bool) -> None:
                     text=f"{job.phase}{counts}")
         st.caption(f"{format_time(job.elapsed)} elapsed, last update "
                    f"{format_time(max(0.0, time.time() - job.updated_at))} ago. "
-                   f"The run continues if you switch pages.")
+                   f"The run continues if you switch pages or the app restarts.")
         if job.cancel_requested:
             st.caption("Cancelling after the current step...")
+            if st.button("Stop now", key=f"{STATE_PREFIX}_kill_btn", icon=":material/cancel:",
+                         help="Stop the job process at once, also in the middle of a step."):
+                cancel_job(job)
         elif st.button("Cancel run", key=f"{STATE_PREFIX}_cancel_btn", icon=":material/stop:"):
-            job.cancel_requested = True
+            cancel_job(job)
         return
     if was_running:
         st.rerun()  # full rerun: restore_analysis_if_needed picks up the new cache
