@@ -43,6 +43,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (seven measures) to under 0.1 s.
 - Export history shows a run's plots only on request, and download buttons read
   their file only when clicked.
+- Large Load & Annotate runs no longer stay at "Reading mzML files: 0/N" (#120).
+  The grouping of PSMs by mzML file resolved each path once per PSM; it now
+  resolves each distinct path once. For 294,000 PSMs: 2 s instead of hours.
+- The query/reference comparison prepares each spectrum once and does only numpy
+  work per pair (#125): 0.24 ms instead of 3.6 ms per pair, with the same values to
+  the last bit.
+- Duplicate inputs are removed before loading (#122): idXML paths that point to
+  an already selected file, and PSMs of the same spectrum in several idXML files
+  (the PSM from a `*filtered*` idXML is kept). The run summary and the CLI log
+  tell how many were removed and why. A warning tells when the selection mixes
+  `*filtered*` idXMLs with intermediate files of the same search, and a button
+  keeps only the `*filtered*` files.
+- The CLI reads the idXML index cache of the app, and has the new keys
+  `mirror_plots` and `summary_plots` (`no_plots` stays as a short form) (#124).
 
 ### Fixes
 
@@ -59,6 +73,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `AppTest` paths).
 - Switching workspace no longer shows "Calling st.rerun() within a callback is a
   no-op." (Streamlit 1.5x printed it on every switch).
+- R² no longer stops the analysis with a ValueError when all matched intensities
+  of a spectrum are identical; the value is NaN (#125).
+- The Load & Annotate progress shows a "Grouping PSMs by mzML file" stage and the
+  time of the last update (#121). The annotation stage counts query spectra, so
+  the bar now reaches its end.
 - Koina prediction is off in new workspaces, as `core/defaults.py` intends (it
   calls a web service). The Setup page fell back to "on", so runs called Koina
   without the user choosing it. Workspaces that saved a choice keep it.
