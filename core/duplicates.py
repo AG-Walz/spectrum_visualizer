@@ -82,7 +82,7 @@ class DuplicateReport:
                 f"Removed {self.removed_psms:,} duplicate PSMs: {self.total_psms:,} PSMs are "
                 f"{self.unique_psms:,} unique spectra (same mzML file, spectrum and peptidoform). "
                 f"The copies come from {self.files_with_duplicates} idXML file(s) that contain "
-                f"the same spectra. The PSM from a '*{FINAL_RESULT_MARKER}*' idXML is kept.")
+                f"the same spectra. The PSM from a `*{FINAL_RESULT_MARKER}*` idXML is kept.")
         return " ".join(parts)
 
     def warnings(self) -> List[str]:
@@ -93,10 +93,10 @@ class DuplicateReport:
         return [
             f"{len(self.intermediate_files)} selected idXML file(s) without "
             f"'{FINAL_RESULT_MARKER}' in the name contain the same spectra as "
-            f"'*{FINAL_RESULT_MARKER}*' files (for example {examples}). They are probably "
+            f"`*{FINAL_RESULT_MARKER}*` files (for example {examples}). They are probably "
             f"intermediate files of the same search. {self.intermediate_only_psms:,} PSM(s) "
             f"come only from these files and are probably not FDR-filtered. Select only the "
-            f"'*{FINAL_RESULT_MARKER}*' files to use the final results only."
+            f"`*{FINAL_RESULT_MARKER}*` files to use the final results only."
         ]
 
 
@@ -182,7 +182,7 @@ def idxml_selection_warning(idxml_paths: List[str]) -> str:
     return (
         f"{others} of the {len(idxml_paths)} selected idXML files have no "
         f"'{FINAL_RESULT_MARKER}' in the name. If they come from the same searches as the "
-        f"{len(final)} '*{FINAL_RESULT_MARKER}*' files, they are intermediate files: they hold "
+        f"{len(final)} `*{FINAL_RESULT_MARKER}*` files, they are intermediate files: they hold "
         f"the same spectra again, and most of their PSMs are not FDR-filtered. The run removes "
         f"duplicate PSMs, but PSMs that occur only in intermediate files stay in the results."
     )

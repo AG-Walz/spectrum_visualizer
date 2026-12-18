@@ -81,7 +81,7 @@ def _render_selection_warnings(idxmls: list[str]) -> None:
         return
     st.warning(warning)
     final = [path for path in idxmls if is_final_result(path)]
-    if st.button(f"Use only the {len(final)} '*filtered*' idXML files",
+    if st.button(f"Use only the {len(final)} `*filtered*` idXML files",
                  key=f"{STATE_PREFIX}_final_only_btn", icon=":material/filter_alt:",
                  disabled=_job_running()):
         st.session_state["selected_idxmls"] = final
