@@ -151,8 +151,17 @@ def _run_load(config, grouped_psms, psm_lookup, total_psms) -> tuple:
     logger.info("Step 2: Loading and annotating spectra")
     # Build a simple getter function for accessing config values with defaults
     getter = lambda key, default: getattr(config, key, default)
-    # Progress bar
+    # Progress bar; its total becomes the query count once the queries are loaded
     bar = tqdm(total=total_psms, desc="Loading", unit="spec")
+
+    def on_queries_loaded(count: int) -> None:
+        logger.info(f"Annotating and comparing {count} query spectra")
+        bar.reset(total=count)
+
+    def on_grouping_progress(done: int, total: int) -> None:
+        if done == total or done % 100_000 == 0:
+            logger.info(f"Grouping PSMs by mzML file: {done}/{total} PSMs")
+
     annotated_queries, reference_store, comparison_rows = run_streaming_annotation(
         peptidoform_psms=grouped_psms,
         mzml_paths=config.mzml_files,
@@ -167,6 +176,8 @@ def _run_load(config, grouped_psms, psm_lookup, total_psms) -> tuple:
         on_file_complete=lambda path, loaded, total: logger.info(
             f"Completed {Path(path).name}: {loaded}/{total} spectra"),
         on_error=lambda error: logger.error(f"Streaming error: {error}"),
+        on_grouping_progress=on_grouping_progress,
+        on_queries_loaded=on_queries_loaded,
     )
     bar.close()
     return annotated_queries, reference_store, comparison_rows

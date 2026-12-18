@@ -207,15 +207,22 @@ def _load_spectra_from_mzml(
 # Streaming orchestration: reference-first dispatch, query callback streaming
 # ============================================================================
 
+# PSMs between two progress reports of the grouping step (#121)
+GROUPING_PROGRESS_INTERVAL = 10_000
+
+
 def build_mzml_to_matches_map(
     peptidoform_psms: Dict[str, PSMList],
     available_mzml_paths: Dict[str, Path],
+    progress_callback: Optional[Callable[[int, int], None]] = None,
 ) -> Dict[str, List[Tuple[PSM, str]]]:
     """Group PSMs by the mzML file they live in; return {path_key: [(psm, peptidoform), ...]}.
     path_key is an mzML's resolved, lower-cased absolute path. PSMs are bucketed by run, and each
     run is resolved to one available path — preferring psm.metadata["mzml_resolved_path"], else
     matching psm.run against the filename stem. PSMs whose run resolves to no available file (or
     carry an empty run) are dropped, with a warning logged for the dropped count.
+    progress_callback(done, total) receives the PSM count at the start, every
+    GROUPING_PROGRESS_INTERVAL PSMs and at the end.
     """
     # Cache: Path.resolve() does one filesystem call per path component. A large run has
     # hundreds of thousands of PSMs but only a few hundred distinct paths (#120), so each
@@ -285,11 +292,16 @@ def build_mzml_to_matches_map(
     # but live in different mzMLs, so a per-run shortcut would funnel both into one
     # file. Per-PSM resolution honours each PSM's own pre-resolved path.
     mzml_to_matches: Dict[str, List[Tuple[PSM, str]]] = {}
+    progress = progress_callback or (lambda *_: None)
+    psm_count = sum(len(psm_list) for psm_list in peptidoform_psms.values())
+    progress(0, psm_count)
     total_psms = 0
     dropped_count = 0
     for psm_list in peptidoform_psms.values():
         for psm in psm_list:
             total_psms += 1
+            if total_psms % GROUPING_PROGRESS_INTERVAL == 0:
+                progress(total_psms, psm_count)
             path_key = resolve(psm) if psm.run else None
             if path_key:
                 # Pair each PSM with its modified-sequence peptidoform — the same key
@@ -299,6 +311,7 @@ def build_mzml_to_matches_map(
                 )
             else:
                 dropped_count += 1
+    progress(total_psms, psm_count)
     if dropped_count:
         logger.warning(
             "build_mzml_to_matches_map dropped %d/%d PSMs that resolved to no available mzML file.",
@@ -423,12 +436,16 @@ def _stream_query_results(
     query_results: List[LoadResult],
     reference_spectra: Dict[str, List[PSM]],
     on_query_ready: Optional[Callable[[StreamingResult], None]],
+    on_queries_loaded: Optional[Callable[[int], None]] = None,
 ) -> None:
     """Fire on_query_ready once per loaded query spectrum, each call carrying a
     StreamingResult that pairs the query with its peptidoform's reference spectra.
-    The loaded spectra reach the caller purely through the callback; with no callback
-    the results are discarded.
+    on_queries_loaded(count) receives the number of loaded query spectra first, so a
+    progress bar can use it as its total. The loaded spectra reach the caller purely
+    through the callback; with no callback the results are discarded.
     """
+    if on_queries_loaded:
+        on_queries_loaded(sum(result.loaded_count for result in query_results))
     # Nothing to replay to: bail before touching any results
     if not on_query_ready:
         return
@@ -452,6 +469,8 @@ def load_spectra_streaming(
     error_callback: Optional[Callable[[str], None]] = None,
     workers: int = 1,
     skip_ids: Optional[set] = None,
+    on_grouping_progress: Optional[Callable[[int, int], None]] = None,
+    on_queries_loaded: Optional[Callable[[int], None]] = None,
 ) -> Dict[str, List[PSM]]:
     """Load references first, then stream each query through on_query_ready; return
     {peptidoform: [reference_spectra]}. reference_substring (case-insensitive) partitions
@@ -464,7 +483,8 @@ def load_spectra_streaming(
     mzml_path_map = {str(p.resolve()).lower(): p for p in mzml_paths}
     reference_keys, query_keys = _split_reference_and_query_keys(mzml_path_map, reference_substring)
 
-    mzml_to_matches = build_mzml_to_matches_map(peptidoform_psms, mzml_path_map)
+    mzml_to_matches = build_mzml_to_matches_map(
+        peptidoform_psms, mzml_path_map, progress_callback=on_grouping_progress)
     # Resume support: trim matches already persisted by an earlier pass
     if skip_ids:
         mzml_to_matches = _filter_already_loaded(mzml_to_matches, skip_ids)
@@ -481,7 +501,7 @@ def load_spectra_streaming(
     query_results = _execute_load_tasks(
         query_tasks, False, workers, on_file_start, on_file_complete, error_callback,
     )
-    _stream_query_results(query_results, reference_spectra, on_query_ready)
+    _stream_query_results(query_results, reference_spectra, on_query_ready, on_queries_loaded)
 
     logger.info("Query streaming complete")
     return reference_spectra

@@ -41,6 +41,8 @@ class AnalysisJob:
     total: int = 0
     units: str = ""
     started_at: float = field(default_factory=time.time)
+    # Time of the last progress report; the page shows it so the user sees the job is alive
+    updated_at: float = field(default_factory=time.time)
     finished_at: Optional[float] = None
     summary: str = ""
     error: str = ""
@@ -59,6 +61,7 @@ class AnalysisJob:
     def progress(self, phase: str, current: int = 0, total: int = 0, units: str = "") -> None:
         """Report progress from the job thread; raises JobCancelled once cancel is requested."""
         self.phase, self.current, self.total, self.units = phase, current, total, units
+        self.updated_at = time.time()
         if self.cancel_requested:
             raise JobCancelled()
 

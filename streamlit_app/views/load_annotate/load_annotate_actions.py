@@ -192,12 +192,25 @@ def _run_analysis_job(job: AnalysisJob, inputs: AnalysisInputs) -> str:
         logger.info(f"Completed {Path(name).name}: {loaded} loaded, {not_found} not found")
         job.progress("Reading mzML files", min(files_done[0], total_files), total_files, "files")
 
+    def on_grouping_progress(done: int, total: int) -> None:
+        job.progress("Grouping PSMs by mzML file", done, total, "PSMs")
+        if done == total:
+            job.progress("Reading mzML files", 0, total_files, "files")
+
     def on_error(error: str) -> None:
         logger.error(f"Streaming error: {error}")
         job.warn(error)
 
-    # Step 3: stream spectra (reading files), then annotate and score each query
-    job.progress("Reading mzML files", 0, total_files, "files")
+    # Step 3: group the PSMs by mzML file, stream spectra (reading files), then annotate
+    # and score each query. Each step reports its own progress, so the page never sits
+    # at "0/N files" while an earlier step works (#121).
+    query_total = [total_psms]
+
+    def on_queries_loaded(count: int) -> None:
+        query_total[0] = max(1, count)
+        job.progress("Annotating and comparing spectra", 0, query_total[0], "spectra")
+
+    job.progress("Grouping PSMs by mzML file", 0, total_psms, "PSMs")
     annotated_queries, reference_store, comparison_rows = run_streaming_annotation(
         peptidoform_psms=peptidoform_psms_copy,
         mzml_paths=inputs.mzmls,
@@ -206,9 +219,12 @@ def _run_analysis_job(job: AnalysisJob, inputs: AnalysisInputs) -> str:
         annotation_kwargs=inputs.annotation_kwargs,
         koina_kwargs=inputs.koina_kwargs,
         workers=inputs.workers,
-        on_progress=lambda count: job.progress("Annotating spectra", count, total_psms, "spectra"),
+        on_progress=lambda count: job.progress(
+            "Annotating and comparing spectra", count, query_total[0], "spectra"),
         on_file_complete=on_file_complete,
         on_error=on_error,
+        on_grouping_progress=on_grouping_progress,
+        on_queries_loaded=on_queries_loaded,
     )
     if not annotated_queries:
         raise JobFailed("No spectra could be loaded. The previous results (if any) are unchanged.")

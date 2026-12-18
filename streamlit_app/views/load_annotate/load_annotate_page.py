@@ -2,6 +2,7 @@
 live preview of the target peptides found in the idXML files, and one "Run analysis" button.
 
 Heavy lifting lives in load_annotate_actions.py; this module handles layout and validation."""
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -188,7 +189,9 @@ def _render_job_status(was_running: bool) -> None:
         counts = f": {job.current}/{job.total} {job.units}" if job.total else ""
         st.progress(min(job.current / job.total, 1.0) if job.total else 0.0,
                     text=f"{job.phase}{counts}")
-        st.caption(f"{format_time(job.elapsed)} elapsed. The run continues if you switch pages.")
+        st.caption(f"{format_time(job.elapsed)} elapsed, last update "
+                   f"{format_time(max(0.0, time.time() - job.updated_at))} ago. "
+                   f"The run continues if you switch pages.")
         if job.cancel_requested:
             st.caption("Cancelling after the current step...")
         elif st.button("Cancel run", key=f"{STATE_PREFIX}_cancel_btn", icon=":material/stop:"):

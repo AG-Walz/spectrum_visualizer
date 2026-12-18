@@ -378,11 +378,15 @@ def run_streaming_annotation(
     on_file_start: Optional[Callable] = None,
     on_file_complete: Optional[Callable] = None,
     on_error: Optional[Callable[[str], None]] = None,
+    on_grouping_progress: Optional[Callable[[int, int], None]] = None,
+    on_queries_loaded: Optional[Callable[[int], None]] = None,
 ) -> tuple[list, dict, list]:
     """Stream-load and annotate every PSM, returning the three load-stage buffers.
     Wires a per-PSM callback into load_spectra_streaming and runs the full streaming load; the
     optional on_* callbacks track progress, file lifecycle, and errors (each None falls back to a
-    no-op). Returns (annotated_queries, reference_store, comparison_rows): the
+    no-op). on_grouping_progress(done, total) reports the PSM-to-mzML grouping before the
+    first file is read; on_queries_loaded(count) gives the number of query spectra before
+    they are annotated. Returns (annotated_queries, reference_store, comparison_rows): the
     (psm_id, query_psm, query_frame) tuples, the reference cache keyed by peptidoform, and the metric dicts.
     """
     # Init buffers: shared accumulators the on_query_ready callback writes into;
@@ -415,6 +419,8 @@ def run_streaming_annotation(
         on_file_complete=on_file_complete or noop,
         error_callback=on_error or noop,
         workers=workers,
+        on_grouping_progress=on_grouping_progress,
+        on_queries_loaded=on_queries_loaded,
     )
 
     return annotated_queries, reference_store, comparison_rows

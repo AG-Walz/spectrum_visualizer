@@ -134,3 +134,14 @@ def test_lookup_warns_once_per_ambiguous_run(tmp_path, caplog):
     assert len(grouped["PEPTIDEK"]) == 20
     assert all(not psm.metadata.get("mzml_resolved_path") for psm in grouped["PEPTIDEK"])
     assert len([r for r in caplog.records if "ambiguous" in r.getMessage()]) == 1
+
+
+def test_grouping_reports_progress(monkeypatch):
+    # #121: the grouping step reports a PSM counter, so the page does not sit at 0/N files
+    import core.spectra.spectrum_streaming as streaming
+    monkeypatch.setattr(streaming, "GROUPING_PROGRESS_INTERVAL", 10)
+    available = {_key("/data/other.mzML"): Path("/data/other.mzML")}
+    grouped = {"PEPTIDEK": PSMList(psm_list=[_psm("other", f"index={i}") for i in range(25)])}
+    calls = []
+    build_mzml_to_matches_map(grouped, available, progress_callback=lambda d, t: calls.append((d, t)))
+    assert calls == [(0, 25), (10, 25), (20, 25), (25, 25)]
